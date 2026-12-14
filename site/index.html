@@ -330,6 +330,29 @@ function weekLabel(c, k) {
   for (const d of c.days) for (const e of d.exercises) if (e.weeks[k] && e.weeks[k].w != null && e.weeks[k].w !== "") return String(e.weeks[k].w);
   return String(k + 1);
 }
+// Repeat the last week of a cycle as a new, empty week (the trainer said to keep going for another week or two).
+// Every exercise in the last week gets a copy of its sets, reps and rest; nothing logged is copied.
+function addWeek(c) {
+  const n = weekCount(c), last = Number(weekLabel(c, n - 1)), lab = Number.isFinite(last) ? last + 1 : n + 1;
+  c.days.forEach((d) => d.exercises.forEach((e) => {
+    const src = e.weeks[n - 1];
+    while (e.weeks.length < n) e.weeks.push(null);
+    if (!src) { e.weeks.push(null); return; }
+    const w = {};
+    Object.keys(src).forEach((f) => { if (!LOGF.includes(f)) w[f] = JSON.parse(JSON.stringify(src[f])); });
+    w.w = lab; w.added = true;
+    e.weeks.push(w);
+  }));
+  c.at = Date.now();
+  return n;
+}
+// An added week can be taken away again while nothing is logged in it.
+const addedWeek = (c, k) => c.days.some((d) => d.exercises.some((e) => e.weeks[k] && e.weeks[k].added));
+const weekEmpty = (c, k) => c.days.every((d) => d.exercises.every((e) => !logged(e.weeks[k])));
+function removeWeek(c, k) {
+  c.days.forEach((d) => d.exercises.forEach((e) => { e.weeks.splice(k, 1); while (e.weeks.length && !e.weeks.at(-1)) e.weeks.pop(); }));
+  c.at = Date.now();
+}
 function sessionDone(c, di, k) {
   const ex = c.days[di].exercises.filter((e) => e.weeks[k]);
   return ex.length > 0 && ex.every((e) => logged(e.weeks[k]));
@@ -748,6 +771,17 @@ function renderTrain() {
   <button class="btn ghost" style="width:100%;margin:4px 0 16px" data-act="share" data-id="${esc(c.id)}" data-k="${k}">Share with trainer</button>
   ${nDone ? `<button class="btn danger" style="width:100%;margin:0 0 16px" data-act="reset-day" data-id="${esc(c.id)}" data-di="${di}" data-k="${k}">↺ Reset Day ${esc(day.id)} · Week ${esc(weekLabel(c, k))}</button>` : ""}`);
 }
+// Weeks you added yourself (no plan from the trainer): change sets, reps and rest of one exercise.
+function openPlan(cid, di, ei, k) {
+  const c = findCycle(cid), e = c && c.days[di] && c.days[di].exercises[ei], w = e && e.weeks[k];
+  if (!w || !w.added) return;
+  openSheet(`<h3>${esc(shortName(e))} · Week ${esc(w.w)}</h3>
+    <p class="muted" style="font-size:14px">Your own week: change what you plan to do. Copied from the week before.</p>
+    <label class="f"><span>Sets</span><input id="pSets" value="${esc(w.sets || "")}" autocomplete="off"></label>
+    <label class="f"><span>Reps</span><input id="pReps" value="${esc(w.reps || "")}" autocomplete="off"></label>
+    <label class="f"><span>Rest</span><input id="pRest" value="${esc(w.rest || "")}" autocomplete="off"></label>
+    <div class="acts"><button class="btn ghost" data-act="close">Cancel</button><button class="btn" data-act="save-plan" data-cid="${esc(cid)}" data-di="${di}" data-ei="${ei}" data-k="${k}">Save</button></div>`);
+}
 function openPick() {
   const c = currentCycle(); if (!c || !ui.sel) return;
   const { di, k } = ui.sel;
@@ -756,6 +790,7 @@ function openPick() {
     <div class="seg">${c.days.map((d, i) => `<button type="button" data-act="selday" data-i="${i}" aria-pressed="${i === di}" class="${sessionDone(c, i, k) ? "done" : ""}">Day ${esc(d.id)}${sessionDone(c, i, k) ? " ✓" : ""}</button>`).join("")}</div>
     <div class="lab">Week</div>
     <div class="seg">${Array.from({ length: weekCount(c) }, (_, j) => `<button type="button" data-act="selweek" data-k="${j}" aria-pressed="${j === k}">Week ${esc(weekLabel(c, j))}</button>`).join("")}</div>
+    <button class="btn small ghost" style="margin-top:8px" data-act="add-week" data-id="${esc(c.id)}">+ Add week ${esc(String(Number(weekLabel(c, weekCount(c) - 1)) + 1 || weekCount(c) + 1))}</button>
     <div class="acts"><button class="btn" data-act="close">Done</button></div>`);
 }
 
@@ -788,6 +823,10 @@ function renderCycle(c) {
       <button class="btn small ghost" data-act="train-cycle" data-id="${esc(c.id)}">Train this cycle</button>
       <button class="btn small ghost" data-act="share" data-id="${esc(c.id)}" data-k="-1">Share with trainer</button>
     </div>
+    <div class="row" style="flex-wrap:wrap;margin-top:8px">
+      <button class="btn small ghost" data-act="add-week" data-id="${esc(c.id)}">+ Add week ${esc(String(Number(weekLabel(c, weekCount(c) - 1)) + 1 || weekCount(c) + 1))}</button>
+      ${weekCount(c) > 1 && addedWeek(c, weekCount(c) - 1) && weekEmpty(c, weekCount(c) - 1) ? `<button class="btn small ghost" data-act="del-week" data-id="${esc(c.id)}">Remove week ${esc(weekLabel(c, weekCount(c) - 1))}</button>` : ""}
+    </div>
     <div class="seg">${c.days.map((x, i) => `<button type="button" data-act="cday" data-i="${i}" aria-pressed="${i === di}">Day ${esc(x.id)}</button>`).join("")}</div>
   </section>
   ${d.warmup ? `<details class="card"><summary>Warm-up</summary><p class="pre">${nl(d.warmup)}</p></details>` : ""}
@@ -795,7 +834,7 @@ function renderCycle(c) {
     <div class="nm" style="font-weight:800;font-size:17px">${titleHtml(e)}</div>
     ${e.desc ? `<p class="pre muted" style="font-size:14px">${nl(e.desc)}</p>` : ""}
     <table class="wk"><thead><tr><th>Wk</th><th>Sets</th><th>Reps</th><th>Rest</th></tr></thead><tbody>
-    ${e.weeks.map((w, k) => !w ? "" : `<tr class="tap" data-act="log" data-cid="${esc(c.id)}" data-di="${di}" data-ei="${ei}" data-k="${k}"><td><b>${esc(w.w)}</b></td><td>${esc(w.sets)}</td><td>${esc(w.reps)}</td><td>${esc(w.rest)}</td></tr>
+    ${e.weeks.map((w, k) => !w ? "" : `<tr class="tap" data-act="log" data-cid="${esc(c.id)}" data-di="${di}" data-ei="${ei}" data-k="${k}"><td><b>${esc(w.w)}</b>${w.added ? `<button type="button" class="link" style="margin-left:4px" data-act="edit-plan" data-cid="${esc(c.id)}" data-di="${di}" data-ei="${ei}" data-k="${k}" aria-label="Change sets, reps and rest">✎</button>` : ""}</td><td>${esc(w.sets)}</td><td>${esc(w.reps)}</td><td>${esc(w.rest)}</td></tr>
       <tr class="tap" data-act="log" data-cid="${esc(c.id)}" data-di="${di}" data-ei="${ei}" data-k="${k}"><td></td><td colspan="3" class="log ${logText(w) ? "" : "muted"}">${logText(w) ? nl(fullLog(w, e)) : "+ log"}</td></tr>`).join("")}
     </tbody></table></section>`).join("")}
   ${d.cooldown ? `<details class="card"><summary>Stretching</summary><p class="pre">${nl(d.cooldown)}</p></details>` : ""}
@@ -988,7 +1027,7 @@ function renderSettings() {
       <li>Tap the month name for the calendar. The first day of a new cycle has a small tag like <b>C52</b>.</li>
       <li>Tap a green day to see what you did, and open that workout.</li>
       <li>Only days trained in the app are on the calendar. Older cycles have no dates; find them in Programme.</li>
-      <li>The big card is your next session: the one after your last training (a half-done session stays next). Tap <b>Change</b> to pick another day or week; leaving Today or a workout puts it back to the real next one.</li>
+      <li>The big card is your next session: the one after your last training (a half-done session stays next). Tap <b>Change</b> to pick another day or week (or <b>+ Add week</b> to keep going after the last one); leaving Today or a workout puts it back to the real next one.</li>
       <li>Below it, tap any exercise to start the workout right at that exercise.</li>
     </ul></details>
     <details><summary><b>Workout</b></summary><ol style="font-size:14px;padding-left:20px">
@@ -1016,6 +1055,7 @@ function renderSettings() {
     <details><summary><b>Programme</b></summary><ul style="font-size:14px;padding-left:20px">
       <li>Lists all your cycles. Tap one to see its days and weeks with what you logged.</li>
       <li>On a cycle: <b>Make current</b>, <b>Train this cycle</b>, <b>Share with trainer</b>, or <b>Delete this cycle</b>.</li>
+      <li>Want to keep going after the last week? Tap <b>+ Add week</b> on the cycle (or in Today's <b>Change</b>). The new week copies the sets, reps and rest of the week before, with nothing logged, and Today moves on to it. Tap <b>✎</b> next to the week number to change sets, reps or rest for one exercise. An added week with nothing logged can be taken away with <b>Remove week</b>.</li>
     </ul></details>
     <details><summary><b>Import a new programme</b></summary><ol style="font-size:14px;padding-left:20px">
       <li>In the trainer's email, tap each Word attachment (Giorno A, B, C) › Share › <b>Save to Files</b>.</li>
@@ -1877,6 +1917,27 @@ document.addEventListener("click", (ev) => {
     case "cycles-back": ui.cycle = null; saveUI(); render(); break;
     case "cday": ui.cday = num("i"); saveUI(); render(); break;
     case "setcur": data.current = D.id; ui.sel = null; save(); render(); toast("Current cycle changed"); break;
+    case "add-week": {
+      const C = findCycle(D.id); if (!C) break;
+      const n = weekCount(C), lab = String(Number(weekLabel(C, n - 1)) + 1 || n + 1);
+      if (!confirm(`Add Week ${lab} to ${C.label}? It repeats Week ${weekLabel(C, n - 1)}'s sets, reps and rest, with nothing logged.`)) break;
+      addWeek(C); save();
+      ui.picked = false; saveUI(); closeSheet(); render(); toast(`Week ${lab} added`); break;
+    }
+    case "edit-plan": openPlan(D.cid, num("di"), num("ei"), num("k")); break;
+    case "save-plan": {
+      const C = findCycle(D.cid), e = C && C.days[num("di")] && C.days[num("di")].exercises[num("ei")], w = e && e.weeks[num("k")];
+      if (!w || !w.added) break;
+      w.sets = $("#pSets").value.trim(); w.reps = $("#pReps").value.trim(); w.rest = $("#pRest").value.trim();
+      C.at = Date.now(); save(); closeSheet(); render(); toast("Saved"); break;
+    }
+    case "del-week": {
+      const C = findCycle(D.id); if (!C) break;
+      const k = weekCount(C) - 1;
+      if (!addedWeek(C, k) || !weekEmpty(C, k) || !confirm(`Remove Week ${weekLabel(C, k)} from ${C.label}?`)) break;
+      removeWeek(C, k); if (ui.sel && ui.sel.cid === C.id && ui.sel.k >= k) ui.sel = null;
+      save(); saveUI(); render(); toast("Week removed"); break;
+    }
     case "train-cycle": data.current = D.id; ui.sel = null; save(); ui.tab = "train"; saveUI(); render(); break;
     case "delcycle": {
       const c = findCycle(D.id);
